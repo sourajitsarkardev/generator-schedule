@@ -1,6 +1,6 @@
 # Design Notes
 
-## SOLID
+## 1. SOLID
 
 **Single Responsibility:** A class should have one reason to change. `Generator` only holds data; business rules live in a service class.
 
@@ -10,9 +10,57 @@
 
 **Interface Segregation:** No class should be forced to implement methods it doesn't use, so prefer several small interfaces over one large one. Small interfaces are also easier to mock in tests.
 
-**Dependency Inversion:** High-level code depends on abstractions, not concrete classes. `demo` depends on the `GeneratorRepository` interface, and Spring injects the implementation at runtime, so it can be swapped or mocked.
+**Dependency Inversion:** High-level code depends on abstractions, not concrete classes. `ScheduleService` depends on the `ScheduleValidator` interface, and Spring injects the implementations at runtime, so they can be swapped or mocked. (Dependency _injection_ is the technique, dependency _inversion_ is the principle.)
 
-## JPA Fetching
+## 2. Design Patterns
+
+### Strategy
+
+Each validation rule is its own class behind the `ScheduleValidator` interface, and `ScheduleService` loops over all of them. Adding a rule means adding one `@Component`, with no edit to the service. This is Open/Closed in code: Spring injects new validator beans into the list automatically.
+
+### Factory
+
+`Generator.of(name, fuelType, capacityMw)` is a static factory method. The constructor is private (JPA uses a protected no-args constructor), so `of` is the only way to create a `Generator` from outside the `model` package.
+
+**How it works**
+
+1. General checks run first: name not blank, fuel type not null, capacity positive.
+2. Fuel-specific checks run next, in a `switch` on `FuelType`, and only after the general checks pass. The null check must come first, because switching on a null enum throws `NullPointerException`.
+3. If every check passes, the private constructor runs and the new object is returned. Otherwise an `IllegalArgumentException` with a clear message is thrown, and no object is created.
+
+**Fuel-type validations (example limits, not real engineering rules)**
+
+| Fuel type          | Rule                                    |
+| ------------------ | --------------------------------------- |
+| HYDRO              | capacity must not exceed 300 MW         |
+| SOLAR              | capacity must not exceed 1000 MW        |
+| COAL, WIND, BIOGAS | no extra rule beyond the general checks |
+
+**Why `static` and `Generator.of(...)`**
+
+A static method belongs to the class, so it can be called before any object exists. An instance method such as `g.getName()` needs an existing object. `of` is written inside `Generator`, so it can call the private constructor.
+
+**When is a factory better than `new`?**
+
+- Several creation paths with the same parameter types, since constructors cannot be told apart but factories can be named (`of`, `hydro`, `fromCsvRow`).
+- Creation that may return a cached instance or a subclass, which a constructor cannot do.
+- A private constructor forces every object through one door.
+
+A validated public constructor gives the same safety with less ceremony. Choose the factory when there are multiple creation paths or different return types, and the constructor when creation is simple.
+
+**Enum as the fuel type**
+
+- An enum makes invalid fuel types unrepresentable, so no string comparison is needed.
+- Store it with `@Enumerated(EnumType.STRING)`, never `ORDINAL`. Ordinal stores positions, so reordering or inserting a constant silently corrupts existing data.
+
+### Factory vs Strategy
+
+- **Factory** decides how an object is created.
+- **Strategy** decides how behavior is chosen and run.
+- When fuel-specific rules multiply, move them out of the `switch` into Strategy classes (one rule per class), so adding a rule means adding a class, not editing the factory.
+- Static methods cannot receive Spring beans, so the Strategy version lives in a service.
+
+## 3. JPA and Hibernate
 
 ### Default fetch types
 
@@ -39,7 +87,7 @@
 
 `mappedBy = "generator"` on `Generator.schedules` says the `generator` field in `Schedule` owns the relationship (the foreign key `generator_id` lives in the `schedule` table). Without it, Hibernate creates an extra join table.
 
-## N+1 Problem
+### N+1 problem
 
 - **Cause:** `findAll()` plus lazy access inside a loop. 1 query for generators + 1 per generator for schedules.
 - **Observed:** 3 generators gave 1 + 3 = 4 queries.
@@ -49,51 +97,41 @@
 - **Pagination caveat:** fetching a collection with a join plus `Pageable` makes Hibernate paginate in memory (warning `HHH90003004`). For paged queries use `@BatchSize` or a two-step query.
 - **Hibernate 6** de-duplicates parent entities from a join fetch automatically. Older versions needed `select distinct`.
 
-## Design Patterns
+## 4. Testing
 
-### Strategy
+### Unit tests vs integration tests
 
-Each validation rule is its own class behind the `ScheduleValidator` interface, and `ScheduleService` loops over all of them. Adding a rule means adding one `@Component`, with no edit to the service. This is Open/Closed in code: Spring injects new validator beans into the list automatically.
+- **Unit tests** use no Spring and no database: the validator tests, `ScheduleServiceTest` and `GeneratorTest`. They run in milliseconds.
+- **Integration tests** start part of Spring and run real SQL: `GeneratorRepositoryTest` with `@DataJpaTest` and in-memory H2. Each test is rolled back afterwards.
 
-**Mistake to remember:** both validators were first written with the condition for the invalid case. Say the rule as "valid when ..." before writing the comparison.
+### JUnit 5 and AssertJ
 
-### Factory
+- Test files live under `src/test/java`, mirroring the main package. A test file placed in `src/main` fails with "package org.junit.jupiter.api does not exist".
+- Structure every test as Arrange, Act, Assert.
+- Name tests like sentences: `isValid_returnsFalse_whenScheduledExceedsCapacity`.
+- `@ParameterizedTest` with `@CsvSource` runs one test over many cases. Adding a case is one line.
+- Exceptions: `assertThatThrownBy(() -> ...)`. The call must be inside the lambda, or the exception escapes the assertion.
+- An `assertThat(...)` with no `.isTrue()` or `.isEqualTo(...)` at the end asserts nothing, and the test always passes.
 
-`Generator.of(name, fuelType, capacityMw)` is a static factory method. The constructor is private (JPA uses a protected no-args constructor), so `of` is the only way to create a `Generator` from outside the `model` package.
+### Boundary tests
 
-**How it works**
+- Test the value exactly at the limit and just over it (100 and 100.1, HYDRO 500 and 500.1).
+- They catch `<` vs `<=` mistakes, the exact bug made in both validators.
+- Prove a test can fail: break the code on purpose, confirm the test goes red, then restore it.
 
-1. General checks run first: name not blank, fuel type not null, capacity positive.
-2. Fuel-specific checks run next, in a `switch` on `FuelType`, and only after the general checks pass. The null check must come first, because switching on a null enum throws `NullPointerException`.
-3. If every check passes, the private constructor runs and the new object is returned. Otherwise an `IllegalArgumentException` with a clear message is thrown, and no object is created.
+### Mockito
 
-**Fuel-type validations (example limits, not real engineering rules)**
+- `@Mock` creates a fake. It needs `@ExtendWith(MockitoExtension.class)`, and every mock field needs its own `@Mock`.
+- Build the object under test in `@BeforeEach`, after the mocks exist.
+- `when(...)` stubs behavior. `verify(...)` checks interactions **after** the call, and the two are never combined.
+- `verify(second, never())` proves the service stops at the first failing validator (short-circuit).
+- Strict stubs fail with `UnnecessaryStubbingException` if a stub is never used, so don't stub what the test won't call.
 
-| Fuel type          | Rule                                    |
-| ------------------ | --------------------------------------- |
-| HYDRO              | capacity must not exceed 500 MW         |
-| SOLAR              | capacity must not exceed 1000 MW        |
-| COAL, WIND, BIOGAS | no extra rule beyond the general checks |
+### `@DataJpaTest`
 
-**Why `static` and `Generator.of(...)`**
-
-A static method belongs to the class, so it can be called before any object exists. An instance method such as `g.getName()` needs an existing object. It is written inside `Generator`, so it can call the private constructor.
-
-**When is a factory better than `new`?**
-
-- Several creation paths with the same parameter types, since constructors cannot be told apart but factories can be named (`of`, `hydro`, `fromCsvRow`).
-- Creation that may return a cached instance or a subclass, which a constructor cannot do.
-- A private constructor forces every object through one door.
-
-A validated public constructor gives the same safety with less ceremony. Choose the factory when there are multiple creation paths or different return types, and the constructor when creation is simple.
-
-**Enum as the fuel type**
-
-- An enum makes invalid fuel types unrepresentable, so no string comparison is needed.
-- Store it with `@Enumerated(EnumType.STRING)`, never `ORDINAL`. Ordinal stores positions, so reordering or inserting a constant silently corrupts existing data.
-
-**Factory vs Strategy**
-
-- Factory decides how an object is created.
-- Strategy decides how behavior is chosen and run.
-- When fuel-specific rules multiply, move them out of the `switch` into Strategy classes (one rule per class), so adding a rule means adding a class, not editing the factory. Static methods cannot receive Spring beans, so that version lives in a service.
+- Boot 4 imports: `org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest` and `org.springframework.boot.jpa.test.autoconfigure.TestEntityManager`.
+- After saving test data, call `em.flush()` then `em.clear()`. Without `clear()`, the first-level cache returns the same objects from memory and the real query never runs.
+- Helpers prepare data, tests assert. A method with assertions but no `@Test` never runs.
+- Use fixed test data, never random. Random fuel types made `Generator.of` fail intermittently.
+- Tests that now guard behavior: `JOIN FETCH` drops parents with no children, `@EntityGraph` keeps them.
+- No `@Bean` runner in the main class, because runners also execute inside test slices and break counts. Demo data belongs in a separate loader under a `dev` profile.
