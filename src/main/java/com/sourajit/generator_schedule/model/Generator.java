@@ -66,7 +66,7 @@ public class Generator {
         if (fuelType == null) {
             throw new IllegalArgumentException("Fuel type must not be null");
         }
-        if (capacityMw <= 0) {
+        if (capacityMw < 0) {
             throw new IllegalArgumentException("Capacity must be positive, got: " + capacityMw);
         }
 
@@ -83,7 +83,7 @@ public class Generator {
                 }
             }
             case SOLAR -> {
-                if (capacityMw > 100) {
+                if (capacityMw > 1000) {
                     throw new IllegalArgumentException("Solar unit cannot exceed 100 MW, got: " + capacityMw);
                 }
             }

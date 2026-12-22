@@ -10,6 +10,6 @@ public class NonNegativeValidator implements ScheduleValidator {
 
     @Override
     public boolean isValid(Schedule schedule, Generator generator) {
-        return schedule.getScheduledMw() > 0;
+        return schedule.getScheduledMw() >= 0;
     }
 }

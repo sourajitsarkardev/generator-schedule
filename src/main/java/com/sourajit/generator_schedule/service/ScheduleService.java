@@ -19,12 +19,14 @@ public class ScheduleService {
     }
 
     public boolean checkValidSchedules(Schedule schedule, Generator generator) {
+        boolean result = true;
         for (ScheduleValidator validator : scheduleValidatorList) {
             if (!validator.isValid(schedule, generator)) {
-                return false; // one failed rule rejects the schedule
+                result = false;
+                return result; // one failed rule rejects the schedule
             }
         }
-        return true;
+        return result;
     }
 
 }
