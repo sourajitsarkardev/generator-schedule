@@ -86,6 +86,7 @@ class GeneratorRepositoryTest {
 
     }
 
+    // lazy loading
     @Test
     void findById_doesNotLoadSchedulesEagerly() {
         saveGeneratorsWithAndWithoutSchedules();
