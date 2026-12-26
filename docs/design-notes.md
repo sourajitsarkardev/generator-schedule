@@ -60,6 +60,41 @@ A validated public constructor gives the same safety with less ceremony. Choose 
 - When fuel-specific rules multiply, move them out of the `switch` into Strategy classes (one rule per class), so adding a rule means adding a class, not editing the factory.
 - Static methods cannot receive Spring beans, so the Strategy version lives in a service.
 
+### Builder
+
+A builder creates an object step by step through named setter-like calls, then produces the finished object with `build()`.
+
+**Example (not yet in the project)**
+
+```java
+Generator g = Generator.builder()
+        .name("Unit-1")
+        .fuelType(FuelType.COAL)
+        .capacityMw(200)
+        .commissionedOn(LocalDate.of(2020, 1, 1))   // optional
+        .region("East")                              // optional
+        .build();
+```
+
+**When is a builder better than `Generator.of`?**
+
+- **Many optional parameters.** `of(name, fuelType, capacityMw)` works because all three are required. With 8 parameters, half optional, a factory needs many overloads, or callers pass `null` in a long positional list.
+- **Readability.** Named calls show what each value means. `of("Unit-1", COAL, 200, null, null, "East")` does not.
+- **Same-type parameters.** Two adjacent `double` or `String` arguments are easy to swap by mistake. A builder names each one.
+- **Validation still happens once**, inside `build()`, so the object is never created in an invalid state.
+
+**When the factory is enough**
+
+`Generator.of` has three required fields and no optional ones, so a builder would add ceremony for no gain. Switch when optional fields appear.
+
+**Builder vs Factory**
+
+- **Factory:** one call, fixed parameters, decides _how the object is created_ (validation, naming, subtype).
+- **Builder:** many calls, flexible parameters, decides _which parts are set_ before creation.
+- They combine well: `build()` can call the same validation that `of` uses.
+
+**Lombok note:** `@Builder` generates one automatically, but it exposes the constructor path and can bypass a private constructor's checks. Validate inside the builder's `build()` or keep the factory as the only entry point.
+
 ## 3. Application Design
 
 ### Layered architecture
@@ -131,10 +166,11 @@ A DTO (data transfer object) is a plain object that carries data across a bounda
 
 ## 5. Testing
 
-### Unit tests vs integration tests
+### Unit tests vs integration tests vs slice tests
 
 - **Unit tests** use no Spring and no database: the validator tests, `ScheduleServiceTest` and `GeneratorTest`. They run in milliseconds.
-- **Integration tests** start part of Spring and run real SQL: `GeneratorRepositoryTest` with `@DataJpaTest` and in-memory H2. Each test is rolled back afterwards.
+- **Slice tests** start only one layer of Spring: `@DataJpaTest` for persistence, `@WebMvcTest` for the web layer.
+- **Integration tests** run real SQL: `GeneratorRepositoryTest` uses `@DataJpaTest` with in-memory H2. Each test is rolled back afterwards.
 
 ### JUnit 5 and AssertJ
 
@@ -147,7 +183,7 @@ A DTO (data transfer object) is a plain object that carries data across a bounda
 
 ### Boundary tests
 
-- Test the value exactly at the limit and just over it (100 and 100.1, HYDRO 500 and 500.1).
+- Test the value exactly at the limit and just over it (100 and 100.1, or each fuel type's limit and limit + 0.01).
 - They catch `<` vs `<=` mistakes, the exact bug made in both validators.
 - Prove a test can fail: break the code on purpose, confirm the test goes red, then restore it.
 
@@ -158,6 +194,7 @@ A DTO (data transfer object) is a plain object that carries data across a bounda
 - `when(...)` stubs behavior. `verify(...)` checks interactions **after** the call, and the two are never combined.
 - `verify(second, never())` proves the service stops at the first failing validator (short-circuit).
 - Strict stubs fail with `UnnecessaryStubbingException` if a stub is never used, so don't stub what the test won't call.
+- `assertThat` checks **what came out**. `verify` checks **what happened along the way**.
 
 ### `@DataJpaTest`
 
@@ -165,40 +202,13 @@ A DTO (data transfer object) is a plain object that carries data across a bounda
 - After saving test data, call `em.flush()` then `em.clear()`. Without `clear()`, the first-level cache returns the same objects from memory and the real query never runs.
 - Helpers prepare data, tests assert. A method with assertions but no `@Test` never runs.
 - Use fixed test data, never random. Random fuel types made `Generator.of` fail intermittently.
-- Tests that now guard behavior: `JOIN FETCH` drops parents with no children, `@EntityGraph` keeps them.
+- Tests that guard behavior: `JOIN FETCH` drops parents with no children, `@EntityGraph` keeps them.
 - No `@Bean` runner in the main class, because runners also execute inside test slices and break counts. Demo data belongs in a separate loader under a `dev` profile.
 
-### Builder
+### `@WebMvcTest`
 
-A builder creates an object step by step through named setter-like calls, then produces the finished object with `build()`.
-
-**Example (not yet in the project)**
-
-```java
-Generator g = Generator.builder()
-        .name("Unit-1")
-        .fuelType(FuelType.COAL)
-        .capacityMw(200)
-        .commissionedOn(LocalDate.of(2020, 1, 1))   // optional
-        .region("East")                              // optional
-        .build();
-```
-
-**When is a builder better than `Generator.of`?**
-
-- **Many optional parameters.** `of(name, fuelType, capacityMw)` works because all three are required. With 8 parameters, half optional, a factory needs many overloads, or callers pass `null` in a long positional list.
-- **Readability.** Named calls show what each value means. `of("Unit-1", COAL, 200, null, null, "East")` does not.
-- **Same-type parameters.** Two adjacent `double` or `String` arguments are easy to swap by mistake. A builder names each one.
-- **Validation still happens once**, inside `build()`, so the object is never created in an invalid state.
-
-**When the factory is enough**
-
-`Generator.of` has three required fields and no optional ones, so a builder would add ceremony for no gain. Switch when optional fields appear.
-
-**Builder vs Factory**
-
-- **Factory:** one call, fixed parameters, decides _how the object is created_ (validation, naming, subtype).
-- **Builder:** many calls, flexible parameters, decides _which parts are set_ before creation.
-- They combine well: `build()` can call the same validation that `of` uses.
-
-**Lombok note:** `@Builder` generates one automatically, but it exposes the constructor path and can bypass a private constructor's checks. Validate inside the builder's `build()` or keep the factory as the only entry point.
+- Loads only the web layer: the controller, `@RestControllerAdvice`, JSON conversion, validation and `MockMvc`. No `@Service`, `@Repository` or database.
+- The controller needs a `GeneratorService`, which is not loaded, so replace it with `@MockitoBean` and stub it with `when(...)`. `@MockitoBean` replaces the older `@MockBean`.
+- The test checks only the controller's job: routes, status codes (200, 201, 400, 404), the `Location` header, JSON fields and error mapping.
+- `@MockitoBean` puts the fake into the Spring context. A plain `@Mock` lives outside Spring and cannot be injected into it.
+- Boot 4 moved the test annotations into modular packages and moved Jackson to version 3. Use the imports your IDE suggests, and write request bodies as plain JSON strings.
