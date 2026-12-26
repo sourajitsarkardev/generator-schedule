@@ -60,7 +60,39 @@ A validated public constructor gives the same safety with less ceremony. Choose 
 - When fuel-specific rules multiply, move them out of the `switch` into Strategy classes (one rule per class), so adding a rule means adding a class, not editing the factory.
 - Static methods cannot receive Spring beans, so the Strategy version lives in a service.
 
-## 3. JPA and Hibernate
+## 3. Application Design
+
+### Layered architecture
+
+| Layer      | Single responsibility                                                                   | Project class                               |
+| ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Controller | Handles HTTP: routes, status codes, request and response conversion. No business rules. | `GeneratorController`                       |
+| Service    | Holds business rules and transaction boundaries. Knows nothing about HTTP.              | `GeneratorService`, `ScheduleService`       |
+| Repository | Persistence only: reads and writes the database. No business rules.                     | `GeneratorRepository`, `ScheduleRepository` |
+
+**Rules**
+
+- Dependencies point one way: controller to service to repository. A repository never calls a service, and a service never uses `HttpServletRequest`.
+- Each layer can be tested alone: `@WebMvcTest` for the controller (service mocked), Mockito for the service (repository mocked), `@DataJpaTest` for the repository.
+- This is Single Responsibility and Dependency Inversion applied across the whole application.
+
+### DTO pattern
+
+A DTO (data transfer object) is a plain object that carries data across a boundary, here between the API and the service. The controller accepts and returns DTOs (`GeneratorRequest`, `GeneratorResponse`) and never exposes the entity.
+
+**Why not expose entities**
+
+- **Lazy loading:** serializing `Generator` makes Jackson call `getSchedules()`, which triggers a query, or throws `LazyInitializationException` outside a session.
+- **Cycles:** `Generator` holds schedules and each `Schedule` holds its generator, so JSON serialization can recurse forever.
+- **Coupling:** a column rename or a new internal field would change the public API. A DTO lets the table and the API evolve separately.
+- **Over-exposure:** entities may hold fields the client should not see or set (ids, internal flags).
+- **Validation fits the request:** `@NotBlank`, `@Positive` and similar annotations belong on the request DTO, which describes what a client may send.
+
+**Records suit DTOs:** immutable, no boilerplate, and `equals`, `hashCode` and `toString` come built in.
+
+**Mapping:** `GeneratorResponse.from(Generator g)` is a static method that copies the needed fields. For many DTOs, a mapper library is an option, but manual mapping is clearer at this size.
+
+## 4. JPA and Hibernate
 
 ### Default fetch types
 
@@ -97,7 +129,7 @@ A validated public constructor gives the same safety with less ceremony. Choose 
 - **Pagination caveat:** fetching a collection with a join plus `Pageable` makes Hibernate paginate in memory (warning `HHH90003004`). For paged queries use `@BatchSize` or a two-step query.
 - **Hibernate 6** de-duplicates parent entities from a join fetch automatically. Older versions needed `select distinct`.
 
-## 4. Testing
+## 5. Testing
 
 ### Unit tests vs integration tests
 
@@ -135,3 +167,38 @@ A validated public constructor gives the same safety with less ceremony. Choose 
 - Use fixed test data, never random. Random fuel types made `Generator.of` fail intermittently.
 - Tests that now guard behavior: `JOIN FETCH` drops parents with no children, `@EntityGraph` keeps them.
 - No `@Bean` runner in the main class, because runners also execute inside test slices and break counts. Demo data belongs in a separate loader under a `dev` profile.
+
+### Builder
+
+A builder creates an object step by step through named setter-like calls, then produces the finished object with `build()`.
+
+**Example (not yet in the project)**
+
+```java
+Generator g = Generator.builder()
+        .name("Unit-1")
+        .fuelType(FuelType.COAL)
+        .capacityMw(200)
+        .commissionedOn(LocalDate.of(2020, 1, 1))   // optional
+        .region("East")                              // optional
+        .build();
+```
+
+**When is a builder better than `Generator.of`?**
+
+- **Many optional parameters.** `of(name, fuelType, capacityMw)` works because all three are required. With 8 parameters, half optional, a factory needs many overloads, or callers pass `null` in a long positional list.
+- **Readability.** Named calls show what each value means. `of("Unit-1", COAL, 200, null, null, "East")` does not.
+- **Same-type parameters.** Two adjacent `double` or `String` arguments are easy to swap by mistake. A builder names each one.
+- **Validation still happens once**, inside `build()`, so the object is never created in an invalid state.
+
+**When the factory is enough**
+
+`Generator.of` has three required fields and no optional ones, so a builder would add ceremony for no gain. Switch when optional fields appear.
+
+**Builder vs Factory**
+
+- **Factory:** one call, fixed parameters, decides _how the object is created_ (validation, naming, subtype).
+- **Builder:** many calls, flexible parameters, decides _which parts are set_ before creation.
+- They combine well: `build()` can call the same validation that `of` uses.
+
+**Lombok note:** `@Builder` generates one automatically, but it exposes the constructor path and can bypass a private constructor's checks. Validate inside the builder's `build()` or keep the factory as the only entry point.

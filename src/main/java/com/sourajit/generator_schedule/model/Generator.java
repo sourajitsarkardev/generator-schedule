@@ -3,6 +3,8 @@ package com.sourajit.generator_schedule.model;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.sourajit.generator_schedule.dto.GeneratorResponse;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -66,7 +68,7 @@ public class Generator {
         if (fuelType == null) {
             throw new IllegalArgumentException("Fuel type must not be null");
         }
-        if (capacityMw < 0) {
+        if (capacityMw <= 0) {
             throw new IllegalArgumentException("Capacity must be positive, got: " + capacityMw);
         }
 
@@ -74,7 +76,7 @@ public class Generator {
         switch (fuelType) {
             case COAL -> {
                 if (capacityMw > 1000) {
-                    throw new IllegalArgumentException("COAL unit cannot exceed 500 MW, got: " + capacityMw);
+                    throw new IllegalArgumentException("COAL unit cannot exceed 1000 MW, got: " + capacityMw);
                 }
             }
             case HYDRO -> {
@@ -84,7 +86,7 @@ public class Generator {
             }
             case SOLAR -> {
                 if (capacityMw > 1000) {
-                    throw new IllegalArgumentException("Solar unit cannot exceed 100 MW, got: " + capacityMw);
+                    throw new IllegalArgumentException("Solar unit cannot exceed 1000 MW, got: " + capacityMw);
                 }
             }
 
@@ -92,6 +94,14 @@ public class Generator {
             } // no extra rule for the other fuel types
         }
         return new Generator(name, fuelType, capacityMw);
+    }
+
+    private GeneratorResponse toResponse(Generator generator) {
+        return new GeneratorResponse(
+                generator.getId(),
+                generator.getName(),
+                generator.getFuelType(),
+                generator.getCapacityMw());
     }
 
 }

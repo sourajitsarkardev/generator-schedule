@@ -18,4 +18,5 @@ public interface GeneratorRepository extends JpaRepository<Generator, Long> {
     @EntityGraph(attributePaths = "schedules")
     @Query("select g from Generator g")
     List<Generator> findAllWithGraph();
+
 }
