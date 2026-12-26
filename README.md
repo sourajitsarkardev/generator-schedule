@@ -103,3 +103,7 @@ More detail in [`docs/design-notes.md`](docs/design-notes.md).
 - Publish "schedule updated" events to Kafka so consumers react asynchronously.
 - Replace H2 with MySQL or PostgreSQL and manage schema changes with Flyway.
 - Run several stateless instances behind a load balancer.
+
+## License
+
+Released under the MIT License. See [LICENSE](LICENSE) for details.
