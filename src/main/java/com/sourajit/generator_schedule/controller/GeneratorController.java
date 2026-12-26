@@ -35,7 +35,7 @@ public class GeneratorController {
         this.gs = gs;
     };
 
-    @GetMapping("/all")
+    @GetMapping("/get/all")
     public List<GeneratorResponse> getAll() {
         return gs.findAll();
     }
