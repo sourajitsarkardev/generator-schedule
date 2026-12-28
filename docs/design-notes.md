@@ -212,3 +212,55 @@ A DTO (data transfer object) is a plain object that carries data across a bounda
 - The test checks only the controller's job: routes, status codes (200, 201, 400, 404), the `Location` header, JSON fields and error mapping.
 - `@MockitoBean` puts the fake into the Spring context. A plain `@Mock` lives outside Spring and cannot be injected into it.
 - Boot 4 moved the test annotations into modular packages and moved Jackson to version 3. Use the imports your IDE suggests, and write request bodies as plain JSON strings.
+
+## 5. Caching with Redis
+
+### What Redis is
+
+Redis is an in-memory data store that other programs reach over the network. Data is kept as key-value pairs (key `generator:1`, value `"Unit-1"`), so reads are served from RAM in well under a millisecond instead of querying MySQL or H2.
+
+### Redis vs an in-process map
+
+Redis is a separate server.
+
+| Situation                     | In-process map                                         | Redis                                                |
+| ----------------------------- | ------------------------------------------------------ | ---------------------------------------------------- |
+| App runs on several instances | Each instance has its own copy, so copies can disagree | One shared cache for all instances                   |
+| App restarts                  | Cache starts empty                                     | Cache survives, since the Redis server keeps running |
+| Stale data                    | Removed only by code (for example overwrite on write)  | Can expire automatically with a TTL                  |
+| Memory fills up               | Grows until the JVM struggles                          | Evicts keys by a policy                              |
+
+**What the in-process map does better**
+
+- No network hop, so reads take nanoseconds.
+- Nothing to install, run or monitor.
+- No extra failure point: if Redis goes down, the app must handle it.
+- Stores real Java objects directly, while Redis needs serialization.
+
+**Rule of thumb:** one instance and small data, use the map. Several instances, or a need for expiry and a cache that survives restarts, use Redis.
+
+### TTL and eviction
+
+- **TTL (time to live):** per key and time-based. `SET temp "hi" EX 20` stores `hi` under `temp` and deletes it after 20 seconds. It limits how long cached data can be stale.
+- **`allkeys-lru`:** global and space-based. When memory reaches the `maxmemory` limit (100 MB here), Redis deletes the least recently used keys to make room. It is the same idea as the `LinkedHashMap` LRU cache.
+- **Difference:** TTL answers "how old may this entry be?" and LRU answers "what do we drop when we run out of space?".
+
+`TTL key` returns the seconds left, `-1` when the key has no expiry, and `-2` when the key does not exist.
+
+### Commands tried in `redis-cli`
+
+| Command                     | Purpose                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| `SET key value` / `GET key` | store and read a value                                                         |
+| `SET key value EX 60`       | store with a 60 second expiry                                                  |
+| `EXPIRE key 30` / `TTL key` | set and inspect expiry                                                         |
+| `EXISTS key` / `DEL key`    | check and remove a key                                                         |
+| `INCR counter`              | atomic increment, safe under concurrent clients                                |
+| `KEYS *`                    | lists all keys, but blocks the server, so never use in production (use `SCAN`) |
+
+### Local setup
+
+- Redis runs in Docker: `docker run -d --name redis -p 6379:6379 redis:alpine redis-server --maxmemory 100mb --maxmemory-policy allkeys-lru`.
+- Docker Desktop uses the WSL 2 backend, with memory capped in `.wslconfig` to protect an 8 GB machine.
+
+### Spring caching (to be written after Part 2)
