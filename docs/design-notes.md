@@ -263,4 +263,48 @@ Redis is a separate server.
 - Redis runs in Docker: `docker run -d --name redis -p 6379:6379 redis:alpine redis-server --maxmemory 100mb --maxmemory-policy allkeys-lru`.
 - Docker Desktop uses the WSL 2 backend, with memory capped in `.wslconfig` to protect an 8 GB machine.
 
-### Spring caching (to be written after Part 2)
+### Spring caching with Redis
+
+**Setup**
+
+- `@EnableCaching` on `CacheConfig` switches the annotations on. Without it they are silently ignored.
+- `spring.cache.type=redis` stores entries in Redis. `spring.cache.redis.time-to-live=5m` gives every entry a 5 minute TTL, which is the maximum staleness accepted.
+- Each entry has a **cache name** (a namespace) and a **key**. `findById(5)` is stored in Redis as `generators::5`.
+
+**The three annotations**
+
+| Annotation    | Behavior                                                                                                              | Used on                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `@Cacheable`  | Look in the cache first. Hit: return the cached value and skip the method. Miss: run the method and store the result. | `findById`, key `#id`         |
+| `@CachePut`   | Always run the method, then overwrite the cached value.                                                               | `create`, key `#result.id()`  |
+| `@CacheEvict` | Remove an entry or all entries.                                                                                       | Planned for update and delete |
+
+`@CachePut` on `create` means a new generator is cached immediately, so the first read after creating it does not hit the database. This is the Spring version of the LRU cache design that overwrote the map entry on write.
+
+**Rules learned**
+
+- Caching works through a **proxy**. A call from one method to another inside the same class bypasses the cache, and a service built with `new` has no caching at all.
+- `@Cacheable` and `@CachePut` must use the **same cache name and the same key shape**, or they write and read different entries. `#id` and `#result.id()` both resolve to a `Long`.
+- Cache the **DTO** (`GeneratorResponse`), never the entity. An entity has lazy collections that don't serialize safely.
+- `findAll()` is deliberately **not cached** yet. A cached list goes stale on every create, so it needs `@CacheEvict` first.
+
+**Serialization**
+
+- The default Redis cache uses JDK serialization, so `GeneratorResponse` implements `Serializable`. Without it the first cache write fails with `SerializationException`.
+- Trade-off: JDK serialization is simple but binary and unreadable in `redis-cli`, and it can break when the class changes between deployments. JSON is readable and more tolerant, but needs extra configuration.
+
+### Testing the cache
+
+- The tests use `spring.cache.type=simple` (an in-memory map inside Spring), so they don't need Redis running.
+- A `@BeforeEach` clears every cache, so one test's entries don't leak into the next.
+- **`findById` called twice:** stub the repository, call the service twice, and `verify(repo, times(1)).findById(1L)`. This proves the second call is a cache hit.
+- **`create` then `findById`:** stub `save`, call `create`, then `findById` with the returned id, and `verify(repo, never()).findById(any())`. This proves `@CachePut` populated the cache.
+- The repository is a mock, so nothing assigns an id. The test sets one with `ReflectionTestUtils.setField(saved, "id", 21L)` to simulate the database. The value is arbitrary, but it must not be `null`, because a null cache key throws.
+- Use `any()` with `never()` to prove nothing was called at all. Use an exact argument with `times(n)` to prove a specific call happened.
+- Prove a cache test can fail by removing `@EnableCaching` or the annotation, then confirming the test goes red.
+
+### Debugging tips
+
+- `logging.level.org.springframework.cache=TRACE` prints every cache put, hit and miss.
+- In Redis: `docker exec -it redis redis-cli`, then `KEYS *` and `TTL generators::1`. The TTL counts down from about 300 seconds.
+- Compare the cache manager class (`ConcurrentMapCacheManager` vs a Redis manager) to confirm which cache a test is using.
