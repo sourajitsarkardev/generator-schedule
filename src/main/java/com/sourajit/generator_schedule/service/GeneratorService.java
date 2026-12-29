@@ -3,6 +3,8 @@ package com.sourajit.generator_schedule.service;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.cache.annotation.CachePut;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,6 +23,7 @@ import lombok.RequiredArgsConstructor;
 public class GeneratorService {
     private final GeneratorRepository generatorRepository;
 
+    @CachePut(cacheNames = "generators", key = "#result.id()")
     @Transactional
     public GeneratorResponse create(GeneratorRequest req) {
         // Receive a GeneratorRequest.
@@ -62,6 +65,7 @@ public class GeneratorService {
 
     }
 
+    @Cacheable(cacheNames = "generators", key = "#id")
     public GeneratorResponse findById(Long id) {
         // Create Optional value if method returns null
         Optional<Generator> genFound = generatorRepository.findById(id);
