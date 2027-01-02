@@ -10,6 +10,7 @@ import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.sourajit.generator_schedule.config.CacheAfterCommit;
 import com.sourajit.generator_schedule.dto.GeneratorRequest;
 import com.sourajit.generator_schedule.dto.GeneratorResponse;
 import com.sourajit.generator_schedule.exception.GeneratorNotFoundException;
@@ -24,8 +25,10 @@ import lombok.RequiredArgsConstructor;
 @Transactional(readOnly = true)
 public class GeneratorService {
     private final GeneratorRepository generatorRepository;
+    private final CacheAfterCommit cacheAfterCommit;
 
-    @Caching(put = @CachePut(cacheNames = "generators", key = "#result.id()"), evict = @CacheEvict(cacheNames = "generatorList", allEntries = true))
+    // @Caching(put = @CachePut(cacheNames = "generators", key = "#result.id()"),
+    // evict = @CacheEvict(cacheNames = "generatorList", allEntries = true))
     @Transactional
     public GeneratorResponse create(GeneratorRequest req) {
         // Receive a GeneratorRequest.
@@ -40,18 +43,13 @@ public class GeneratorService {
         // Convert the saved entity into GeneratorResponse.
         GeneratorResponse resp = toResponse(savedGenerator);
 
+        // cache changes
+        cacheAfterCommit.put("generators", resp.id(), resp);
+        cacheAfterCommit.evictAll("generatorList");
+
         // Return the response
         return resp;
 
-    }
-
-    // Method to convert Generator to GeneratorResponse
-    private GeneratorResponse toResponse(Generator generator) {
-        return new GeneratorResponse(
-                generator.getId(),
-                generator.getName(),
-                generator.getFuelType(),
-                generator.getCapacityMw());
     }
 
     // findAll() safely with allEntries = true
@@ -64,6 +62,7 @@ public class GeneratorService {
         List<GeneratorResponse> genListResp = genList.stream()
                 .map(this::toResponse)
                 .toList();
+
         // Return Generator List Response
         return genListResp;
 
@@ -82,8 +81,9 @@ public class GeneratorService {
         return toResponse(gen);
     }
 
+    // @Caching(put = @CachePut(cacheNames = "generators", key = "#id"), evict =
+    // @CacheEvict(cacheNames = "generatorList", allEntries = true))
     @Transactional
-    @Caching(put = @CachePut(cacheNames = "generators", key = "#id"), evict = @CacheEvict(cacheNames = "generatorList", allEntries = true))
     public GeneratorResponse updateById(Long id, GeneratorRequest genReq) {
         Generator gen = generatorRepository.findById(id)
                 .orElseThrow(() -> new GeneratorNotFoundException(
@@ -92,14 +92,22 @@ public class GeneratorService {
 
         // Save the updated entity using GeneratorRepository
         Generator updGenerator = generatorRepository.save(gen);
-        return toResponse(updGenerator);
+
+        GeneratorResponse resp = toResponse(updGenerator);
+
+        // cache changes
+        cacheAfterCommit.put("generators", id, resp);
+        cacheAfterCommit.evictAll("generatorList");
+
+        // Return the response
+        return resp;
     }
 
+    // @Caching(evict = {
+    // @CacheEvict(cacheNames = "generators", key = "#id"),
+    // @CacheEvict(cacheNames = "generatorList", allEntries = true)
+    // })
     @Transactional
-    @Caching(evict = {
-            @CacheEvict(cacheNames = "generators", key = "#id"),
-            @CacheEvict(cacheNames = "generatorList", allEntries = true)
-    })
     public void deleteById(Long id) {
 
         Generator generator = generatorRepository.findById(id)
@@ -107,5 +115,18 @@ public class GeneratorService {
                         "Generator not found with id: " + id));
 
         generatorRepository.delete(generator);
+
+        // cache changes
+        cacheAfterCommit.evict("generators", id);
+        cacheAfterCommit.evictAll("generatorList");
+    }
+
+    // Method to convert Generator to GeneratorResponse
+    private GeneratorResponse toResponse(Generator generator) {
+        return new GeneratorResponse(
+                generator.getId(),
+                generator.getName(),
+                generator.getFuelType(),
+                generator.getCapacityMw());
     }
 }

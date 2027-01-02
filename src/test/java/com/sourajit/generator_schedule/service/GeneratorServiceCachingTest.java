@@ -13,7 +13,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import org.aspectj.apache.bcel.classfile.Code;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,10 +43,6 @@ public class GeneratorServiceCachingTest {
 
     @Autowired
     CacheManager cacheManager;
-
-    GeneratorRequest req;
-
-    GeneratorResponse resp;
 
     @BeforeEach
     void clearCache() {
@@ -81,7 +76,7 @@ public class GeneratorServiceCachingTest {
 
         GeneratorRequest req = new GeneratorRequest("Unit-21", FuelType.COAL, 800);
 
-        // @CachePut stores it
+        // stored in the cache after commit
         GeneratorResponse created = service.create(req);
 
         // should come from cache
@@ -100,6 +95,7 @@ public class GeneratorServiceCachingTest {
         ReflectionTestUtils.setField(saved, "id", 11L);
         when(repo.save(any(Generator.class))).thenReturn(saved);
 
+        // stored in the cache after commit
         GeneratorResponse created = service.create(new GeneratorRequest("Unit-11", FuelType.WIND, 8));
 
         // from the service response
@@ -204,6 +200,8 @@ public class GeneratorServiceCachingTest {
         service.findAll();
         service.findAll();
 
+        verify(repo, times(1)).findAll();
+
     }
 
     // Test:8
@@ -291,6 +289,27 @@ public class GeneratorServiceCachingTest {
         verify(repo, times(2)).findAll();
         verify(repo).delete(g3);
 
+    }
+
+    // Test:11
+    @Test
+    void update_whenSaveFails_keepsOldCachedValue() {
+        Generator gen = Generator.of("Unit-11", FuelType.WIND, 8);
+        ReflectionTestUtils.setField(gen, "id", 11L);
+        when(repo.findById(11L)).thenReturn(Optional.of(gen));
+
+        service.findById(11L); // caches capacity 8
+
+        assertThat(cacheManager.getCache("generators").get(11L)).isNotNull();
+
+        when(repo.save(any(Generator.class))).thenThrow(new RuntimeException("db down"));
+
+        assertThatThrownBy(() -> service.updateById(
+                11L, new GeneratorRequest("Unit-11", FuelType.WIND, 18)))
+                .isInstanceOf(RuntimeException.class);
+
+        // cache unchanged
+        assertThat(service.findById(11L).capacityMw()).isEqualTo(8); 
     }
 
 }
