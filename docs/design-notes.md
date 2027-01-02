@@ -279,7 +279,7 @@ Redis is a separate server.
 | `@CachePut`   | Always run the method, then overwrite the cached value.                                                               | `create` (key `#result.id()`), `updateById` (key `#id`)     |
 | `@CacheEvict` | Remove one entry or all entries.                                                                                      | `deleteById` (key `#id`), and the list cache on every write |
 
-`@CachePut` on `create` means a new generator is cached immediately, so the first read after creating it does not hit the database. This is the Spring version of the Kalki design that overwrote the map entry on write.
+`@CachePut` on `create` means a new generator is cached immediately, so the first read after creating it does not hit the database. This is the Spring version of the old design that overwrote the map entry on write.
 
 **Rules learned**
 
@@ -316,12 +316,22 @@ Redis is a separate server.
 
 ### Keeping the cache correct on writes
 
-| Operation | Annotation                       | Why                                                     |
-| --------- | -------------------------------- | ------------------------------------------------------- |
-| create    | `@CachePut` (key `#result.id()`) | new value goes in, and the first read is a hit          |
-| update    | `@CachePut` (key `#id`)          | method returns the new DTO, so the entry is overwritten |
-| delete    | `@CacheEvict` (key `#id`)        | nothing to put, so the entry is removed                 |
+The table shows the cache effect each write needs. The annotation form is the simple way to get it. In this project the write methods use `CacheAfterCommit` for the same effect **after the transaction commits** (see "Cache and database consistency"), and reads keep `@Cacheable`.
 
+| Operation | Cache effect                                                    | Annotation form                  | Used here                               | Why                                                      |
+| --------- | --------------------------------------------------------------- | -------------------------------- | --------------------------------------- | -------------------------------------------------------- |
+| create    | put the new DTO under `generators::<id>`, clear `generatorList` | `@CachePut` (key `#result.id()`) | `CacheAfterCommit.put` and `evictAll`   | the new value goes in, and the first read is a hit       |
+| update    | overwrite `generators::<id>`, clear `generatorList`             | `@CachePut` (key `#id`)          | `CacheAfterCommit.put` and `evictAll`   | the method returns the new DTO, so the entry is replaced |
+| delete    | remove `generators::<id>`, clear `generatorList`                | `@CacheEvict` (key `#id`)        | `CacheAfterCommit.evict` and `evictAll` | nothing to put, so the entry is removed                  |
+
+**Why each one**
+
+- Every write also clears the list cache with `CacheAfterCommit.evictAll("generatorList")`.
+- With the annotations, Spring updates the cache when the method returns, which is **before** the commit. `CacheAfterCommit` registers the same put or evict with `TransactionSynchronizationManager`, so it runs in `afterCommit()` and a failed commit never touches the cache.
+- If a write method throws (not found, validation failure, save error), the registration either never happens or is discarded on rollback, so the old cached value stays.
+- A write method must always run, so it is never `@Cacheable`. A hit would skip the save.
+- Keys must match what the reads use: `#id` in `@Cacheable` on `findById` and the `Long` id passed to `CacheAfterCommit` are the same key.
+- `@Caching` is the container that lets one method declare several cache operations (for example a put on `generators` and an evict on `generatorList`). It is still worth knowing, but the write methods no longer use it.
 - `@CacheEvict` runs **after** the method succeeds. If `deleteById` throws (not found), the cache is untouched. `beforeInvocation = true` would wipe the entry even when the delete fails, so avoid it without a reason.
 - `@CachePut` is skipped when the method throws, so an invalid update leaves the old cached value in place.
 - A write method must always run, so it uses `@CachePut`, never `@Cacheable` (a hit would skip the save).
@@ -340,9 +350,20 @@ Redis is a separate server.
 - Raw setters were removed. They allowed an update to a state `of` would reject, such as HYDRO at 900 MW, and the invalid value would then be cached.
 - `validate` runs before any field changes, so a failed update never leaves the entity half-changed.
 
-### Known limitation: cache and database are updated separately
+### Cache and database consistency
 
-`@CachePut` stores the value when the method returns, but the transaction commits afterward. If the commit fails, the cache holds a value the database never received. The TTL limits how long it can stay wrong. The TTL is also the only protection against changes made **outside** the app, because the app never runs the eviction code for those.
+**Problem found:** with `@CachePut` and `@CacheEvict` on the write methods, Spring updates the cache when the method returns, but the transaction commits afterward. If the commit fails, the cache holds a value the database never received.
+
+**Fix:** the write methods no longer carry cache annotations. `create`, `updateById` and `deleteById` call `CacheAfterCommit`, which registers the cache put or evict with `TransactionSynchronizationManager` so it runs in `afterCommit()`. A failed commit, or an exception before it, never touches the cache. Reads keep `@Cacheable`.
+
+**What remains:**
+
+- A reader can see the old value for a few milliseconds between the commit and the cache update.
+- If the app crashes in that gap, the stale entry stays until the TTL expires.
+- Changes made **outside** the app (direct database edits) are covered only by the TTL, because the app never runs any cache code for them.
+- A failed cache write after a successful commit (for example Redis is down) does not roll back the database.
+
+**Alternatives considered:** evict instead of put on writes (simpler, one extra read), or a transaction-aware cache manager (`transactionAware()`), which keeps the annotations but depends on Boot's builder classes.
 
 ### More test lessons
 
