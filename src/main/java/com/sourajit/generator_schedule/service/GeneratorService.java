@@ -3,8 +3,10 @@ package com.sourajit.generator_schedule.service;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.CachePut;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,7 +25,7 @@ import lombok.RequiredArgsConstructor;
 public class GeneratorService {
     private final GeneratorRepository generatorRepository;
 
-    @CachePut(cacheNames = "generators", key = "#result.id()")
+    @Caching(put = @CachePut(cacheNames = "generators", key = "#result.id()"), evict = @CacheEvict(cacheNames = "generatorList", allEntries = true))
     @Transactional
     public GeneratorResponse create(GeneratorRequest req) {
         // Receive a GeneratorRequest.
@@ -52,6 +54,8 @@ public class GeneratorService {
                 generator.getCapacityMw());
     }
 
+    // findAll() safely with allEntries = true
+    @Cacheable(cacheNames = "generatorList")
     public List<GeneratorResponse> findAll() {
         // Get Generator List
         List<Generator> genList = generatorRepository.findAll();
@@ -79,18 +83,23 @@ public class GeneratorService {
     }
 
     @Transactional
+    @Caching(put = @CachePut(cacheNames = "generators", key = "#id"), evict = @CacheEvict(cacheNames = "generatorList", allEntries = true))
     public GeneratorResponse updateById(Long id, GeneratorRequest genReq) {
         Generator gen = generatorRepository.findById(id)
                 .orElseThrow(() -> new GeneratorNotFoundException(
                         "Generator not found with id: " + id));
-        gen.setName(genReq.name());
-        gen.setFuelType(genReq.fuelType());
-        gen.setCapacityMw(genReq.capacityMw());
+        gen.update(genReq.name(), genReq.fuelType(), genReq.capacityMw());
 
-        return toResponse(gen);
+        // Save the updated entity using GeneratorRepository
+        Generator updGenerator = generatorRepository.save(gen);
+        return toResponse(updGenerator);
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "generators", key = "#id"),
+            @CacheEvict(cacheNames = "generatorList", allEntries = true)
+    })
     public void deleteById(Long id) {
 
         Generator generator = generatorRepository.findById(id)

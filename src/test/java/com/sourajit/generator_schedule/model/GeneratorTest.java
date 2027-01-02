@@ -55,7 +55,7 @@ class GeneratorTest {
     void of_throws_whenHydroBeyondLimit() {
         assertThatThrownBy(() -> Generator.of("Unit-2", FuelType.HYDRO, 300.01))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Hydro");
+                .hasMessageContaining("HYDRO");
     }
 
     // SOLAR at your limit passes
@@ -73,6 +73,6 @@ class GeneratorTest {
     void of_throws_whenSolarBeyondLimit() {
         assertThatThrownBy(() -> Generator.of("Unit-2 ", FuelType.SOLAR, 1000.01))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Solar");
+                .hasMessageContaining("SOLAR");
     }
 }
