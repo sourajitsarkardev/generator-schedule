@@ -14,17 +14,16 @@ import jakarta.persistence.OneToMany;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import lombok.Setter;
 import lombok.ToString;
 
 import jakarta.persistence.CascadeType;
 
 @Entity
 @Getter
-@Setter
-@NoArgsConstructor
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 @ToString
 
 public class Generator {
@@ -44,15 +43,15 @@ public class Generator {
     @Positive
     private double capacityMw;
 
+    @OneToMany(mappedBy = "generator", cascade = CascadeType.ALL, orphanRemoval = true)
+    @ToString.Exclude
+    private List<Schedule> schedules = new ArrayList<>();
+
     private Generator(String name, FuelType fuelType, double capacityMw) {
         this.name = name;
         this.fuelType = fuelType;
         this.capacityMw = capacityMw;
     }
-
-    @OneToMany(mappedBy = "generator", cascade = CascadeType.ALL, orphanRemoval = true)
-    @ToString.Exclude
-    private List<Schedule> schedules = new ArrayList<>();
 
     public void addSchedule(Schedule schedule) {
         schedules.add(schedule);
@@ -60,6 +59,18 @@ public class Generator {
     }
 
     public static Generator of(String name, FuelType fuelType, double capacityMw) {
+        validate(name, fuelType, capacityMw);
+        return new Generator(name, fuelType, capacityMw);
+    }
+
+    public void update(String name, FuelType fuelType, double capacityMw) {
+        validate(name, fuelType, capacityMw);
+        this.name = name;
+        this.fuelType = fuelType;
+        this.capacityMw = capacityMw;
+    }
+
+    private static void validate(String name, FuelType fuelType, double capacityMw) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("Generator name must not be blank");
         }
@@ -74,24 +85,27 @@ public class Generator {
         switch (fuelType) {
             case COAL -> {
                 if (capacityMw > 1000) {
-                    throw new IllegalArgumentException("COAL unit cannot exceed 1000 MW, got: " + capacityMw + " MW");
+                    throw new IllegalArgumentException(
+                            fuelType + " unit cannot exceed 1000 MW, got: " + capacityMw + " MW");
                 }
             }
             case HYDRO -> {
                 if (capacityMw > 300) {
-                    throw new IllegalArgumentException("Hydro unit cannot exceed 300 MW, got: " + capacityMw + " MW");
+                    throw new IllegalArgumentException(
+                            fuelType + " unit cannot exceed 300 MW, got: " + capacityMw + " MW");
                 }
             }
             case SOLAR -> {
                 if (capacityMw > 1000) {
-                    throw new IllegalArgumentException("Solar unit cannot exceed 1000 MW, got: " + capacityMw + " MW");
+                    throw new IllegalArgumentException(
+                            fuelType + " unit cannot exceed 1000 MW, got: " + capacityMw + " MW");
                 }
             }
 
             default -> {
             } // no extra rule for the other fuel types
         }
-        return new Generator(name, fuelType, capacityMw);
+
     }
 
 }

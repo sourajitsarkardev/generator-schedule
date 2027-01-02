@@ -213,7 +213,7 @@ A DTO (data transfer object) is a plain object that carries data across a bounda
 - `@MockitoBean` puts the fake into the Spring context. A plain `@Mock` lives outside Spring and cannot be injected into it.
 - Boot 4 moved the test annotations into modular packages and moved Jackson to version 3. Use the imports your IDE suggests, and write request bodies as plain JSON strings.
 
-## 5. Caching with Redis
+## 6. Caching with Redis
 
 ### What Redis is
 
@@ -267,44 +267,121 @@ Redis is a separate server.
 
 **Setup**
 
-- `@EnableCaching` on `CacheConfig` switches the annotations on. Without it they are silently ignored.
+- `@EnableCaching` on `CacheConfig` switches the cache annotations on. Without it they are silently ignored.
 - `spring.cache.type=redis` stores entries in Redis. `spring.cache.redis.time-to-live=5m` gives every entry a 5 minute TTL, which is the maximum staleness accepted.
 - Each entry has a **cache name** (a namespace) and a **key**. `findById(5)` is stored in Redis as `generators::5`.
 
 **The three annotations**
 
-| Annotation    | Behavior                                                                                                              | Used on                       |
-| ------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `@Cacheable`  | Look in the cache first. Hit: return the cached value and skip the method. Miss: run the method and store the result. | `findById`, key `#id`         |
-| `@CachePut`   | Always run the method, then overwrite the cached value.                                                               | `create`, key `#result.id()`  |
-| `@CacheEvict` | Remove an entry or all entries.                                                                                       | Planned for update and delete |
+| Annotation    | Behavior                                                                                                              | Used on                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `@Cacheable`  | Look in the cache first. Hit: return the cached value and skip the method. Miss: run the method and store the result. | `findById` (key `#id`), `findAll` (cache `generatorList`)   |
+| `@CachePut`   | Always run the method, then overwrite the cached value.                                                               | `create` (key `#result.id()`), `updateById` (key `#id`)     |
+| `@CacheEvict` | Remove one entry or all entries.                                                                                      | `deleteById` (key `#id`), and the list cache on every write |
 
-`@CachePut` on `create` means a new generator is cached immediately, so the first read after creating it does not hit the database. This is the Spring version of the LRU cache design that overwrote the map entry on write.
+`@CachePut` on `create` means a new generator is cached immediately, so the first read after creating it does not hit the database. This is the Spring version of the old design that overwrote the map entry on write.
 
 **Rules learned**
 
-- Caching works through a **proxy**. A call from one method to another inside the same class bypasses the cache, and a service built with `new` has no caching at all.
-- `@Cacheable` and `@CachePut` must use the **same cache name and the same key shape**, or they write and read different entries. `#id` and `#result.id()` both resolve to a `Long`.
-- Cache the **DTO** (`GeneratorResponse`), never the entity. An entity has lazy collections that don't serialize safely.
-- `findAll()` is deliberately **not cached** yet. A cached list goes stale on every create, so it needs `@CacheEvict` first.
+- Caching works through a **proxy**. Spring wraps the bean in a stand-in object that runs the cache logic and then calls the real method. A call from one method to another inside the same class goes to `this`, not the proxy, so it bypasses the cache. A service built with `new` has no proxy, so it has no caching either.
+- `@Cacheable` and `@CachePut` must use the **same cache name and the same key shape**, or they read and write different entries. `#id` and `#result.id()` both resolve to a `Long`.
+- Cache the **DTO** (`GeneratorResponse`), never the entity. An entity has lazy collections, bidirectional references and session state that don't survive serialization.
+- A write method must always run, so it uses `@CachePut` or `@CacheEvict`, never `@Cacheable`.
 
 **Serialization**
 
-- The default Redis cache uses JDK serialization, so `GeneratorResponse` implements `Serializable`. Without it the first cache write fails with `SerializationException`.
-- Trade-off: JDK serialization is simple but binary and unreadable in `redis-cli`, and it can break when the class changes between deployments. JSON is readable and more tolerant, but needs extra configuration.
+- Redis stores bytes, so Spring must serialize `GeneratorResponse` before caching it and deserialize it on a hit. A `ConcurrentHashMap` never needed this because it held the object reference inside one JVM.
+- The default is JDK serialization, so `GeneratorResponse` implements `Serializable`. Without it the first cache write fails with `SerializationException`. `FuelType` is an enum, so it is already serializable.
+- Trade-offs: the data is binary and unreadable in `redis-cli`, only Java can read it, and class changes between deployments can break old entries. JSON avoids these problems but needs extra configuration, and Jackson moved to new packages in Boot 4.
 
 ### Testing the cache
 
-- The tests use `spring.cache.type=simple` (an in-memory map inside Spring), so they don't need Redis running.
+- The tests use `spring.cache.type=simple` (an in-memory map inside Spring), so they don't need Redis or Docker running.
 - A `@BeforeEach` clears every cache, so one test's entries don't leak into the next.
 - **`findById` called twice:** stub the repository, call the service twice, and `verify(repo, times(1)).findById(1L)`. This proves the second call is a cache hit.
 - **`create` then `findById`:** stub `save`, call `create`, then `findById` with the returned id, and `verify(repo, never()).findById(any())`. This proves `@CachePut` populated the cache.
 - The repository is a mock, so nothing assigns an id. The test sets one with `ReflectionTestUtils.setField(saved, "id", 21L)` to simulate the database. The value is arbitrary, but it must not be `null`, because a null cache key throws.
 - Use `any()` with `never()` to prove nothing was called at all. Use an exact argument with `times(n)` to prove a specific call happened.
+- Read the id from the service response (`created.id()`) instead of repeating a literal, so the test follows the same path a client would.
 - Prove a cache test can fail by removing `@EnableCaching` or the annotation, then confirming the test goes red.
 
 ### Debugging tips
 
 - `logging.level.org.springframework.cache=TRACE` prints every cache put, hit and miss.
-- In Redis: `docker exec -it redis redis-cli`, then `KEYS *` and `TTL generators::1`. The TTL counts down from about 300 seconds.
-- Compare the cache manager class (`ConcurrentMapCacheManager` vs a Redis manager) to confirm which cache a test is using.
+- In Redis: `docker exec -it redis redis-cli`, then `KEYS *` and `TTL generators::1`. The TTL counts down from about 300 seconds. Without entering the CLI: `docker exec -it redis redis-cli KEYS "*"`.
+- Print `cacheManager.getClass().getName()` to confirm which cache a test is using (`ConcurrentMapCacheManager` for `simple`, a Redis manager for `redis`).
+- `cacheManager.getCache("generators").get(21L)` returns `null` when nothing is cached under that key.
+- If `KEYS *` is empty after a GET, check in this order: the request succeeded, `spring.cache.type=redis` is set for the running app, `@EnableCaching` is present, the method has `@Cacheable`, and the app and the CLI use the same Redis instance.
+- In PowerShell, use `curl.exe`, not `curl`. The plain `curl` is an alias for `Invoke-WebRequest` and rejects `-i` and `-X`.
+
+### Keeping the cache correct on writes
+
+The table shows the cache effect each write needs. The annotation form is the simple way to get it. In this project the write methods use `CacheAfterCommit` for the same effect **after the transaction commits** (see "Cache and database consistency"), and reads keep `@Cacheable`.
+
+| Operation | Cache effect                                                    | Annotation form                  | Used here                               | Why                                                      |
+| --------- | --------------------------------------------------------------- | -------------------------------- | --------------------------------------- | -------------------------------------------------------- |
+| create    | put the new DTO under `generators::<id>`, clear `generatorList` | `@CachePut` (key `#result.id()`) | `CacheAfterCommit.put` and `evictAll`   | the new value goes in, and the first read is a hit       |
+| update    | overwrite `generators::<id>`, clear `generatorList`             | `@CachePut` (key `#id`)          | `CacheAfterCommit.put` and `evictAll`   | the method returns the new DTO, so the entry is replaced |
+| delete    | remove `generators::<id>`, clear `generatorList`                | `@CacheEvict` (key `#id`)        | `CacheAfterCommit.evict` and `evictAll` | nothing to put, so the entry is removed                  |
+
+**Why each one**
+
+- Every write also clears the list cache with `CacheAfterCommit.evictAll("generatorList")`.
+- With the annotations, Spring updates the cache when the method returns, which is **before** the commit. `CacheAfterCommit` registers the same put or evict with `TransactionSynchronizationManager`, so it runs in `afterCommit()` and a failed commit never touches the cache.
+- If a write method throws (not found, validation failure, save error), the registration either never happens or is discarded on rollback, so the old cached value stays.
+- A write method must always run, so it is never `@Cacheable`. A hit would skip the save.
+- Keys must match what the reads use: `#id` in `@Cacheable` on `findById` and the `Long` id passed to `CacheAfterCommit` are the same key.
+- `@Caching` is the container that lets one method declare several cache operations (for example a put on `generators` and an evict on `generatorList`). It is still worth knowing, but the write methods no longer use it.
+- `@CacheEvict` runs **after** the method succeeds. If `deleteById` throws (not found), the cache is untouched. `beforeInvocation = true` would wipe the entry even when the delete fails, so avoid it without a reason.
+- `@CachePut` is skipped when the method throws, so an invalid update leaves the old cached value in place.
+- A write method must always run, so it uses `@CachePut`, never `@Cacheable` (a hit would skip the save).
+- Key expressions on `@Cacheable`, `@CachePut` and `@CacheEvict` must resolve to the same type and value (`#id` and `#result.id()` are both `Long`).
+
+### Caching the list
+
+- `findAll()` uses `@Cacheable(cacheNames = "generatorList")`, a **separate cache** from `generators`, so clearing the list never wipes single entries.
+- Every write evicts the list with `@CacheEvict(cacheNames = "generatorList", allEntries = true)`. The list has one entry, and any write can change it.
+- `@Caching` combines several cache annotations on one method, for example `create` does `put` on `generators` and `evict` on `generatorList`.
+- Without list eviction, `findAll()` would return stale data for up to the 5 minute TTL after any write.
+
+### Update through the factory rules
+
+- `Generator.update(...)` and `Generator.of(...)` share one private `validate(...)`, so create and update follow the same rules.
+- Raw setters were removed. They allowed an update to a state `of` would reject, such as HYDRO at 900 MW, and the invalid value would then be cached.
+- `validate` runs before any field changes, so a failed update never leaves the entity half-changed.
+
+### Cache and database consistency
+
+**Problem found:** with `@CachePut` and `@CacheEvict` on the write methods, Spring updates the cache when the method returns, but the transaction commits afterward. If the commit fails, the cache holds a value the database never received.
+
+**Fix:** the write methods no longer carry cache annotations. `create`, `updateById` and `deleteById` call `CacheAfterCommit`, which registers the cache put or evict with `TransactionSynchronizationManager` so it runs in `afterCommit()`. A failed commit, or an exception before it, never touches the cache. Reads keep `@Cacheable`.
+
+**What remains:**
+
+- A reader can see the old value for a few milliseconds between the commit and the cache update.
+- If the app crashes in that gap, the stale entry stays until the TTL expires.
+- Changes made **outside** the app (direct database edits) are covered only by the TTL, because the app never runs any cache code for them.
+- A failed cache write after a successful commit (for example Redis is down) does not roll back the database.
+
+**Alternatives considered:** evict instead of put on writes (simpler, one extra read), or a transaction-aware cache manager (`transactionAware()`), which keeps the annotations but depends on Boot's builder classes.
+
+### More test lessons
+
+- Every cache test proves it can fail: remove the annotation and confirm the test goes red.
+- A delete test must **fill the cache first**. Otherwise there is nothing to evict and the test passes without `@CacheEvict`.
+- Count repository calls before writing `times(n)`: each read miss, and each write's own lookup.
+- Use `doNothing()` and `doThrow()` for `void` methods. `when(...).thenThrow(...)` doesn't compile for them.
+- Don't mix raw values and matchers in one call: use `eq(15L)` with `any(...)`.
+- `thenReturn(x)` gives a fixed result. `thenAnswer` returns a result that depends on the argument.
+- A `@WebMvcTest` request with `@Valid @RequestBody` needs a content type and a valid JSON body, or Spring returns 400 before the service is called.
+
+### Manual verification with Redis
+
+Tests use `spring.cache.type=simple`, so they don't prove Redis serialization. The manual check confirms it:
+
+1. `GET /api/generators` creates `generatorList::SimpleKey []`.
+2. A `POST`, `PUT` or `DELETE` removes that key.
+3. `PUT` then `GET` by id shows the new values with no SQL in the log.
+4. `DELETE` then `GET` by id returns 404, and `generators::<id>` is gone.
+
+Tools: `docker exec -it redis redis-cli KEYS "*"`, and `curl.exe` (not the PowerShell `curl` alias) or Postman.
